@@ -472,6 +472,21 @@ std::vector<uint8_t> generateClientHelloFromJA3Fingerprint(const std::string& ja
       extensions.insert(std::end(extensions), std::begin(alpn_extension), std::end(alpn_extension));
       break;
     }
+    case 0xfe0d: {
+      auto ech = build([](CBB* extension) {
+        RELEASE_ASSERT(CBB_add_u16(extension, 0xfe0d), "");
+        addLengthPrefixed(extension, 2, [](CBB* outer) {
+          RELEASE_ASSERT(CBB_add_u8(outer, 0), "");  // ClientHelloOuter.
+          RELEASE_ASSERT(CBB_add_u16(outer, 1), ""); // HKDF-SHA256.
+          RELEASE_ASSERT(CBB_add_u16(outer, 1), ""); // AES-128-GCM.
+          RELEASE_ASSERT(CBB_add_u8(outer, 1), "");  // Config ID.
+          addLengthPrefixed(outer, 2, [](CBB* enc) { addZeros(enc, 32); });
+          addLengthPrefixed(outer, 2, [](CBB* payload) { addZeros(payload, 32); });
+        });
+      });
+      extensions.insert(extensions.end(), ech.begin(), ech.end());
+      break;
+    }
     default: {
       uint16_t extension_id = std::stoi(v, nullptr);
       extensions.push_back((extension_id & 0xff00) >> 8);

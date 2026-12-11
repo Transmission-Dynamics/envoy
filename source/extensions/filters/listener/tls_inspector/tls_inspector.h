@@ -10,7 +10,9 @@
 #include "envoy/stats/scope.h"
 
 #include "source/common/common/logger.h"
+#include "source/common/protobuf/protobuf.h"
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/strings/string_view.h"
 #include "openssl/ssl.h"
 #include "openssl/ssl3.h"
@@ -61,6 +63,9 @@ public:
   bssl::UniquePtr<SSL> newSsl();
   bool enableJA3Fingerprinting() const { return enable_ja3_fingerprinting_; }
   bool enableJA4Fingerprinting() const { return enable_ja4_fingerprinting_; }
+  const absl::flat_hash_map<uint16_t, std::string>& clientHelloGroupKeys() const {
+    return client_hello_group_keys_;
+  }
   uint32_t maxClientHelloSize() const { return max_client_hello_size_; }
   uint32_t initialReadBufferSize() const { return initial_read_buffer_size_; }
   bool closeConnectionOnTlsHelloParsingErrors() const {
@@ -82,6 +87,7 @@ private:
   const bool close_connection_on_client_hello_parsing_errors_;
   const uint32_t max_client_hello_size_;
   const uint32_t initial_read_buffer_size_;
+  absl::flat_hash_map<uint16_t, std::string> client_hello_group_keys_;
 };
 
 using ConfigSharedPtr = std::shared_ptr<Config>;
@@ -112,6 +118,7 @@ private:
   void onServername(absl::string_view name);
   void createJA3Hash(const SSL_CLIENT_HELLO* ssl_client_hello);
   void createJA4Hash(const SSL_CLIENT_HELLO* ssl_client_hello);
+  void onClientHelloGroups(const SSL_CLIENT_HELLO* client_hello);
   uint32_t maxConfigReadBytes() const { return config_->maxClientHelloSize(); }
   ParseState getParserState(int handshake_status);
   void setDynamicMetadata(absl::string_view failure_reason);
@@ -128,6 +135,7 @@ private:
   // maxConfigReadBytes.
   uint32_t requested_read_bytes_;
   uint16_t client_tls_version_{0};
+  Protobuf::Struct client_hello_group_offers_;
 
   // Allows callbacks on the SSL_CTX to set fields in this class.
   friend class Config;

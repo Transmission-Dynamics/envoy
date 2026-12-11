@@ -1,5 +1,8 @@
 #include <cstdint>
+#include <initializer_list>
 #include <numeric>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "source/common/common/hex.h"
@@ -211,6 +214,9 @@ public:
 
   void testJA3(const std::string& fingerprint, bool expect_server_name = true,
                const std::string& hash = {}, bool expect_alpn = true);
+  void
+  testClientHelloGroupOffers(const std::string& fingerprint,
+                             std::initializer_list<std::pair<std::string, bool>> expected_offers);
   void testJA4(const std::string& expected_ja4, const std::string& sni = "",
                const std::string& alpn = "");
 
@@ -242,6 +248,7 @@ TEST_P(TlsInspectorTest, SniRegistered) {
   std::vector<uint8_t> client_hello = Tls::Test::generateClientHello(
       std::get<0>(GetParam()), std::get<1>(GetParam()), servername, "");
   mockSysCallForPeek(client_hello);
+  EXPECT_CALL(cb_, setDynamicMetadata(_, _)).Times(0);
   EXPECT_CALL(socket_, setRequestedServerName(Eq(servername)));
   EXPECT_CALL(socket_, setRequestedApplicationProtocols(_)).Times(0);
   EXPECT_CALL(socket_, setDetectedTransportProtocol(absl::string_view("tls")));
@@ -480,6 +487,47 @@ TEST_P(TlsInspectorTest, ConnectionFingerprint) {
   EXPECT_OK(file_event_callback_(Event::FileReadyType::Read));
   auto state = filter_->onData(*buffer_);
   EXPECT_EQ(Network::FilterStatus::Continue, state);
+}
+
+void TlsInspectorTest::testClientHelloGroupOffers(
+    const std::string& fingerprint,
+    std::initializer_list<std::pair<std::string, bool>> expected_offers) {
+  envoy::extensions::filters::listener::tls_inspector::v3::TlsInspector proto_config;
+  proto_config.add_client_hello_group_ids_to_report(29);
+  proto_config.add_client_hello_group_ids_to_report(4588);
+  cfg_ = std::make_shared<Config>(*store_.rootScope(), proto_config);
+  init();
+  auto hello = Tls::Test::generateClientHelloFromJA3Fingerprint(fingerprint);
+  mockSysCallForPeek(hello);
+  if (expected_offers.size() == 0) {
+    EXPECT_CALL(cb_, setDynamicMetadata(_, _)).Times(0);
+  } else {
+    Protobuf::Struct metadata;
+    auto* offers = (*metadata.mutable_fields())["client_hello_group_offers"].mutable_struct_value();
+    for (const auto& [id, offered] : expected_offers) {
+      (*offers->mutable_fields())[id].set_bool_value(offered);
+    }
+    EXPECT_CALL(cb_, setDynamicMetadata(Filter::dynamicMetadataKey(), ProtoEq(metadata)));
+  }
+  EXPECT_CALL(socket_, setDetectedTransportProtocol(absl::string_view("tls")));
+  EXPECT_OK(file_event_callback_(Event::FileReadyType::Read));
+  EXPECT_EQ(Network::FilterStatus::Continue, filter_->onData(*buffer_));
+}
+
+TEST_P(TlsInspectorTest, ReportsOnlyConfiguredClientHelloGroupOffers) {
+  testClientHelloGroupOffers("771,49199,10,23-4588,", {{"29", false}, {"4588", true}});
+}
+
+TEST_P(TlsInspectorTest, ReportsMissingSupportedGroupsAsNotOffered) {
+  testClientHelloGroupOffers("771,49199,,,", {{"29", false}, {"4588", false}});
+}
+
+TEST_P(TlsInspectorTest, DoesNotReportMalformedSupportedGroups) {
+  testClientHelloGroupOffers("771,49199,10,,", {});
+}
+
+TEST_P(TlsInspectorTest, DoesNotReportGroupsFromEncryptedClientHello) {
+  testClientHelloGroupOffers("771,49199,10-65037,29-4588,", {});
 }
 
 void TlsInspectorTest::testJA3(const std::string& fingerprint, bool expect_server_name,

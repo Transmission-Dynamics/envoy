@@ -856,6 +856,8 @@ The metadata operators take a ``NAMESPACE``, and optionally a ``KEY``, with nest
 In text, objects and lists are written as JSON. In JSON, values keep their types (strings,
 numbers, booleans, objects and lists), and only strings are cut short to ``Z``.
 
+.. _config_access_log_format_metadata:
+
 ``%METADATA(TYPE:NAMESPACE:KEY*):Z%``
   :ref:`Metadata <envoy_v3_api_msg_config.core.v3.Metadata>` of ``TYPE``, which is one of
   (case-sensitive):

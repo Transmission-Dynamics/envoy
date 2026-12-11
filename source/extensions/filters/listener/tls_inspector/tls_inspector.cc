@@ -34,6 +34,8 @@ namespace ListenerFilters {
 namespace TlsInspector {
 namespace {
 
+constexpr uint16_t EncryptedClientHelloExtensionType = 0xfe0d; // RFC 9849.
+
 uint64_t computeClientHelloSize(const BIO* bio, uint64_t prior_bytes_read,
                                 size_t original_bio_length) {
   const uint8_t* remaining_buffer;
@@ -69,6 +71,9 @@ Config::Config(
           std::min(PROTOBUF_GET_WRAPPED_OR_DEFAULT(proto_config, initial_read_buffer_size,
                                                    max_client_hello_size_),
                    max_client_hello_size_)) {
+  for (const uint32_t id : proto_config.client_hello_group_ids_to_report()) {
+    client_hello_group_keys_.emplace(static_cast<uint16_t>(id), absl::StrCat(id));
+  }
   SSL_CTX_set_min_proto_version(ssl_ctx_.get(), TLS_MIN_SUPPORTED_VERSION);
   SSL_CTX_set_max_proto_version(ssl_ctx_.get(), TLS_MAX_SUPPORTED_VERSION);
   SSL_CTX_set_options(ssl_ctx_.get(), SSL_OP_NO_TICKET);
@@ -79,6 +84,7 @@ Config::Config(
         filter->setClientTlsVersion(client_hello->version);
         filter->createJA3Hash(client_hello);
         filter->createJA4Hash(client_hello);
+        filter->onClientHelloGroups(client_hello);
 
         const uint8_t* data;
         size_t len;
@@ -107,6 +113,44 @@ Network::FilterStatus Filter::onAccept(Network::ListenerFilterCallbacks& cb) {
   cb_ = &cb;
 
   return Network::FilterStatus::StopIteration;
+}
+
+void Filter::onClientHelloGroups(const SSL_CLIENT_HELLO* client_hello) {
+  const auto& group_keys = config_->clientHelloGroupKeys();
+  if (group_keys.empty()) {
+    return;
+  }
+
+  const uint8_t* data;
+  size_t len;
+  // The group list in an outer ClientHello may differ from the encrypted inner list.
+  if (SSL_early_callback_ctx_extension_get(client_hello, EncryptedClientHelloExtensionType, &data,
+                                           &len)) {
+    return;
+  }
+
+  CBS groups{};
+  if (SSL_early_callback_ctx_extension_get(client_hello, TLSEXT_TYPE_supported_groups, &data,
+                                           &len)) {
+    CBS extension;
+    CBS_init(&extension, data, len);
+    if (!CBS_get_u16_length_prefixed(&extension, &groups) || CBS_len(&extension) != 0 ||
+        CBS_len(&groups) == 0 || CBS_len(&groups) % 2 != 0) {
+      return;
+    }
+  }
+
+  auto& offers = *client_hello_group_offers_.mutable_fields();
+  for (const auto& entry : group_keys) {
+    offers[entry.second].set_bool_value(false);
+  }
+  uint16_t id;
+  while (CBS_get_u16(&groups, &id)) {
+    const auto key = group_keys.find(id);
+    if (key != group_keys.end()) {
+      offers[key->second].set_bool_value(true);
+    }
+  }
 }
 
 void Filter::onALPN(const unsigned char* data, unsigned int len) {
@@ -219,6 +263,12 @@ ParseState Filter::getParserState(int handshake_status) {
         setDynamicMetadata(failureReasonClientHelloInvalidTlsVersion());
         setDownstreamTransportFailureReason();
         return ParseState::Error;
+      }
+      if (!client_hello_group_offers_.fields().empty()) {
+        Protobuf::Struct metadata;
+        (*metadata.mutable_fields())["client_hello_group_offers"].mutable_struct_value()->Swap(
+            &client_hello_group_offers_);
+        cb_->setDynamicMetadata(dynamicMetadataKey(), metadata);
       }
       config_->stats().tls_found_.inc();
       if (alpn_found_) {
