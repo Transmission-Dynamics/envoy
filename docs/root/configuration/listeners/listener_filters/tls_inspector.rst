@@ -86,27 +86,30 @@ If the filter fails to detect TLS it will populate dynamic metadata under the ke
 `envoy.filters.listener.tls_inspector` indicating the reason (eg. ``ClientHello`` too
 large or not detected at all).
 
-Use :ref:`client_hello_group_ids_to_report
-<envoy_v3_api_field_extensions.filters.listener.tls_inspector.v3.TlsInspector.client_hello_group_ids_to_report>`
-to check whether a client advertised specific TLS NamedGroups in its initial
-``ClientHello``. For example, the IANA group ID for ``X25519MLKEM768`` is ``4588``.
+Use :ref:`client_hello_supported_group_ids_to_report
+<envoy_v3_api_field_extensions.filters.listener.tls_inspector.v3.TlsInspector.client_hello_supported_group_ids_to_report>`
+to check whether specific TLS NamedGroups appear in ``supported_groups`` in the
+first wire-visible ``ClientHello``. For example, the IANA group ID for
+``X25519MLKEM768`` is ``4588``.
 
 .. code-block:: yaml
 
    name: envoy.filters.listener.tls_inspector
    typed_config:
      "@type": type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector
-     client_hello_group_ids_to_report: [4588]
+     client_hello_supported_group_ids_to_report: [4588]
 
-The ``client_hello_group_offers`` metadata maps each configured ID, as a decimal
-string, to a boolean. A false value means the ClientHello did not advertise
-that group. When the metadata is absent, the offer is unknown. An Encrypted
-ClientHello extension can hide the effective list, so the filter omits group
-metadata when that extension is present, including when a client sends a
-`GREASE ECH extension <https://www.rfc-editor.org/rfc/rfc9849.html#section-6.2>`_.
+The ``client_hello_advertised_groups`` metadata maps each configured ID, as a decimal
+string, to a boolean. A false value means the group was absent from the
+visible list. A missing value means no observation was recorded. When
+`Encrypted ClientHello <https://www.rfc-editor.org/rfc/rfc9849.html>`_ is used,
+the visible list comes from the outer ClientHello. The inner ClientHello may
+advertise different groups. The ``%DOWNSTREAM_TLS_GROUP%`` formatter reports the negotiated group when
+Envoy terminates TLS.
 
-To log the offer on a TCP proxy connection with
-:ref:`METADATA <config_access_log_format_metadata>`, use
-``%METADATA(DYNAMIC:envoy.filters.listener.tls_inspector:client_hello_group_offers:4588)%``
-in the access-log format.
+Listener access logs and TCP proxy access logs can record the metadata for
+both TLS passthrough and TLS termination. For example, use
+``%METADATA(DYNAMIC:envoy.filters.listener.tls_inspector:client_hello_advertised_groups:4588)%``
+with :ref:`METADATA <config_access_log_format_metadata>`. The metadata belongs
+to the connection. HTTP request access logs use request-level metadata.
 

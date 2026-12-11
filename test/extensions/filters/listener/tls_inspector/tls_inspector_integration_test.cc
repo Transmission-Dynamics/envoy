@@ -4,6 +4,7 @@
 #include "envoy/config/cluster/v3/cluster.pb.h"
 #include "envoy/config/core/v3/base.pb.h"
 #include "envoy/extensions/access_loggers/file/v3/file.pb.h"
+#include "envoy/extensions/filters/network/tcp_proxy/v3/tcp_proxy.pb.h"
 
 #include "source/common/config/api_version.h"
 #include "source/common/network/raw_buffer_socket.h"
@@ -14,10 +15,13 @@
 #include "source/common/tls/context_manager_impl.h"
 #include "source/extensions/filters/listener/tls_inspector/tls_inspector.h"
 
+#include "test/extensions/filters/listener/tls_inspector/tls_utility.h"
 #include "test/integration/integration.h"
 #include "test/integration/ssl_utility.h"
+#include "test/integration/tcp_proxy_integration.h"
 #include "test/integration/utility.h"
 #include "test/mocks/secret/mocks.h"
+#include "test/test_common/utility.h"
 
 #include "gtest/gtest.h"
 
@@ -668,6 +672,84 @@ TEST_P(TlsInspectorIntegrationTest, SniCapturedOnFilterChainNotFound) {
   EXPECT_THAT(log_content,
               testing::HasSubstr(StreamInfo::ResponseCodeDetails::get().FilterChainNotFound));
 }
+
+class TlsInspectorAdvertisedGroupsIntegrationTest
+    : public BaseTcpProxySslIntegrationTest,
+      public testing::TestWithParam<Network::Address::IpVersion> {
+public:
+  TlsInspectorAdvertisedGroupsIntegrationTest() : BaseTcpProxySslIntegrationTest(GetParam()) {}
+
+  void configureAdvertisedGroupsLog() {
+    config_helper_.addListenerFilter(R"EOF(
+name: envoy.filters.listener.tls_inspector
+typed_config:
+  "@type": type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector
+  client_hello_supported_group_ids_to_report: [23, 4588]
+)EOF");
+    config_helper_.addConfigModifier([this](envoy::config::bootstrap::v3::Bootstrap& bootstrap) {
+      auto* typed_config = bootstrap.mutable_static_resources()
+                               ->mutable_listeners(0)
+                               ->mutable_filter_chains(0)
+                               ->mutable_filters(0)
+                               ->mutable_typed_config();
+      auto tcp_proxy =
+          MessageUtil::anyConvert<envoy::extensions::filters::network::tcp_proxy::v3::TcpProxy>(
+              *typed_config);
+      envoy::extensions::access_loggers::file::v3::FileAccessLog file_log;
+      file_log.set_path(log_path_);
+      auto* format = file_log.mutable_log_format();
+      format->set_omit_empty_values(true);
+      auto& fields = *format->mutable_json_format()->mutable_fields();
+      fields["p256"].set_string_value("%METADATA(DYNAMIC:envoy.filters.listener.tls_inspector:"
+                                      "client_hello_advertised_groups:23)%");
+      fields["hybrid"].set_string_value("%METADATA(DYNAMIC:envoy.filters.listener.tls_inspector:"
+                                        "client_hello_advertised_groups:4588)%");
+      auto* log = tcp_proxy.add_access_log();
+      log->set_name("envoy.access_loggers.file");
+      ASSERT_TRUE(log->mutable_typed_config()->PackFrom(file_log));
+      ASSERT_TRUE(typed_config->PackFrom(tcp_proxy));
+    });
+  }
+
+  const std::string log_path_ = TestEnvironment::temporaryPath(TestUtility::uniqueFilename());
+};
+
+TEST_P(TlsInspectorAdvertisedGroupsIntegrationTest, LogsWireVisibleGroupsOnPassthrough) {
+  configureAdvertisedGroupsLog();
+  BaseTcpProxyIntegrationTest::initialize();
+
+  const auto hello = Tls::Test::generateClientHelloFromJA3Fingerprint("771,49199,10-65037,4588,");
+  auto logConnection = [this](const std::string& bytes) {
+    auto downstream = makeTcpConnection(lookupPort("tcp_proxy"));
+    ASSERT_TRUE(downstream->write(bytes));
+    FakeRawConnectionPtr upstream;
+    ASSERT_TRUE(fake_upstreams_[0]->waitForRawConnection(upstream));
+    std::string forwarded;
+    ASSERT_TRUE(upstream->waitForData(bytes.size(), &forwarded));
+    EXPECT_EQ(forwarded, bytes);
+    ASSERT_TRUE(downstream->write("", true));
+    ASSERT_TRUE(upstream->waitForHalfClose());
+    ASSERT_TRUE(upstream->write("", true));
+    downstream->waitForHalfClose();
+    ASSERT_TRUE(upstream->waitForDisconnect());
+  };
+  ASSERT_NO_FATAL_FAILURE(logConnection(std::string(hello.begin(), hello.end())));
+  EXPECT_THAT(waitForAccessLog(log_path_), JsonStringEq(R"({"p256":false,"hybrid":true})"));
+  ASSERT_NO_FATAL_FAILURE(logConnection("plain text"));
+  EXPECT_THAT(waitForAccessLog(log_path_, 1), JsonStringEq("{}"));
+}
+
+TEST_P(TlsInspectorAdvertisedGroupsIntegrationTest, LogsAdvertisedGroupsOnTermination) {
+  configureAdvertisedGroupsLog();
+  ssl_options_.setCurves({"P-256"});
+  setupConnections();
+  sendAndReceiveTlsData("request", "response");
+  EXPECT_THAT(waitForAccessLog(log_path_), JsonStringEq(R"({"p256":true,"hybrid":false})"));
+}
+
+INSTANTIATE_TEST_SUITE_P(IpVersions, TlsInspectorAdvertisedGroupsIntegrationTest,
+                         testing::ValuesIn(TestEnvironment::getIpVersionsForTest()),
+                         TestUtility::ipTestParamsToString);
 
 INSTANTIATE_TEST_SUITE_P(IpVersions, TlsInspectorIntegrationTest,
                          testing::ValuesIn(TestEnvironment::getIpVersionsForTest()),

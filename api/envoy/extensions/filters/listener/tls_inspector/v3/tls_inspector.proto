@@ -31,15 +31,15 @@ message TlsInspector {
   // and ALPN information in a hex format. Default is false.
   google.protobuf.BoolValue enable_ja4_fingerprinting = 3;
 
-  // TLS NamedGroup IDs to report from the initial ClientHello ``supported_groups`` extension.
+  // TLS NamedGroup IDs to report from ``supported_groups`` in the first wire-visible ClientHello.
   // IDs are unsigned 16-bit integers from the
   // `TLS Supported Groups registry <https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8>`_.
   // An empty list disables reporting. When configured, the filter records a boolean for each
-  // listed ID in the ``client_hello_group_offers`` field of its dynamic metadata. A ClientHello
-  // without ``supported_groups`` reports ``false`` for every configured ID. The metadata
-  // is omitted when inspection fails, the group list is malformed, or the ClientHello
-  // includes an Encrypted ClientHello extension.
-  repeated uint32 client_hello_group_ids_to_report = 6
+  // listed ID in the ``client_hello_advertised_groups`` field of its dynamic metadata. A ClientHello
+  // without ``supported_groups`` reports ``false`` for every configured ID. The metadata is omitted
+  // when inspection fails or the group list is malformed. With Encrypted ClientHello, the reported
+  // values describe the outer ClientHello. Reporting does not affect TLS negotiation.
+  repeated uint32 client_hello_supported_group_ids_to_report = 6
       [(validate.rules).repeated = {max_items: 32 unique: true items: {uint32: {lte: 65535}}}];
 
   // The size in bytes of the initial buffer requested by the tls_inspector.

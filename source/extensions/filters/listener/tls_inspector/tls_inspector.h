@@ -118,7 +118,7 @@ private:
   void onServername(absl::string_view name);
   void createJA3Hash(const SSL_CLIENT_HELLO* ssl_client_hello);
   void createJA4Hash(const SSL_CLIENT_HELLO* ssl_client_hello);
-  void onClientHelloGroups(const SSL_CLIENT_HELLO* client_hello);
+  void onClientHelloSupportedGroups(const SSL_CLIENT_HELLO* client_hello);
   uint32_t maxConfigReadBytes() const { return config_->maxClientHelloSize(); }
   ParseState getParserState(int handshake_status);
   void setDynamicMetadata(absl::string_view failure_reason);
@@ -135,7 +135,7 @@ private:
   // maxConfigReadBytes.
   uint32_t requested_read_bytes_;
   uint16_t client_tls_version_{0};
-  Protobuf::Struct client_hello_group_offers_;
+  Protobuf::Struct client_hello_advertised_groups_;
 
   // Allows callbacks on the SSL_CTX to set fields in this class.
   friend class Config;

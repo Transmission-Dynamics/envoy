@@ -5,6 +5,9 @@
 #include <utility>
 #include <vector>
 
+#include "envoy/registry/registry.h"
+#include "envoy/server/filter_config.h"
+
 #include "source/common/common/hex.h"
 #include "source/common/http/utility.h"
 #include "source/common/network/io_socket_handle_impl.h"
@@ -17,6 +20,7 @@
 #include "test/extensions/filters/listener/tls_inspector/tls_utility.h"
 #include "test/mocks/api/mocks.h"
 #include "test/mocks/network/mocks.h"
+#include "test/mocks/server/listener_factory_context.h"
 #include "test/test_common/status_utility.h"
 #include "test/test_common/threadsafe_singleton_injector.h"
 
@@ -214,9 +218,9 @@ public:
 
   void testJA3(const std::string& fingerprint, bool expect_server_name = true,
                const std::string& hash = {}, bool expect_alpn = true);
-  void
-  testClientHelloGroupOffers(const std::string& fingerprint,
-                             std::initializer_list<std::pair<std::string, bool>> expected_offers);
+  void testClientHelloAdvertisedGroups(
+      const std::string& fingerprint,
+      std::initializer_list<std::pair<std::string, bool>> expected_offers);
   void testJA4(const std::string& expected_ja4, const std::string& sni = "",
                const std::string& alpn = "");
 
@@ -489,12 +493,12 @@ TEST_P(TlsInspectorTest, ConnectionFingerprint) {
   EXPECT_EQ(Network::FilterStatus::Continue, state);
 }
 
-void TlsInspectorTest::testClientHelloGroupOffers(
+void TlsInspectorTest::testClientHelloAdvertisedGroups(
     const std::string& fingerprint,
     std::initializer_list<std::pair<std::string, bool>> expected_offers) {
   envoy::extensions::filters::listener::tls_inspector::v3::TlsInspector proto_config;
-  proto_config.add_client_hello_group_ids_to_report(29);
-  proto_config.add_client_hello_group_ids_to_report(4588);
+  proto_config.add_client_hello_supported_group_ids_to_report(29);
+  proto_config.add_client_hello_supported_group_ids_to_report(4588);
   cfg_ = std::make_shared<Config>(*store_.rootScope(), proto_config);
   init();
   auto hello = Tls::Test::generateClientHelloFromJA3Fingerprint(fingerprint);
@@ -503,7 +507,8 @@ void TlsInspectorTest::testClientHelloGroupOffers(
     EXPECT_CALL(cb_, setDynamicMetadata(_, _)).Times(0);
   } else {
     Protobuf::Struct metadata;
-    auto* offers = (*metadata.mutable_fields())["client_hello_group_offers"].mutable_struct_value();
+    auto* offers =
+        (*metadata.mutable_fields())["client_hello_advertised_groups"].mutable_struct_value();
     for (const auto& [id, offered] : expected_offers) {
       (*offers->mutable_fields())[id].set_bool_value(offered);
     }
@@ -514,20 +519,39 @@ void TlsInspectorTest::testClientHelloGroupOffers(
   EXPECT_EQ(Network::FilterStatus::Continue, filter_->onData(*buffer_));
 }
 
-TEST_P(TlsInspectorTest, ReportsOnlyConfiguredClientHelloGroupOffers) {
-  testClientHelloGroupOffers("771,49199,10,23-4588,", {{"29", false}, {"4588", true}});
+TEST_P(TlsInspectorTest, ReportsOnlyConfiguredClientHelloGroups) {
+  testClientHelloAdvertisedGroups("771,49199,10,23-4588,", {{"29", false}, {"4588", true}});
 }
 
 TEST_P(TlsInspectorTest, ReportsMissingSupportedGroupsAsNotOffered) {
-  testClientHelloGroupOffers("771,49199,,,", {{"29", false}, {"4588", false}});
+  testClientHelloAdvertisedGroups("771,49199,,,", {{"29", false}, {"4588", false}});
 }
 
 TEST_P(TlsInspectorTest, DoesNotReportMalformedSupportedGroups) {
-  testClientHelloGroupOffers("771,49199,10,,", {});
+  testClientHelloAdvertisedGroups("771,49199,10,,", {});
 }
 
-TEST_P(TlsInspectorTest, DoesNotReportGroupsFromEncryptedClientHello) {
-  testClientHelloGroupOffers("771,49199,10-65037,29-4588,", {});
+TEST_P(TlsInspectorTest, ReportsGroupsFromOuterClientHello) {
+  testClientHelloAdvertisedGroups("771,49199,10-65037,29-4588,", {{"29", true}, {"4588", true}});
+}
+
+TEST(TlsInspectorConfigFactoryTest, ValidatesReportedSupportedGroupIds) {
+  auto* factory =
+      Registry::FactoryRegistry<Server::Configuration::NamedListenerFilterConfigFactory>::
+          getFactory("envoy.filters.listener.tls_inspector");
+  ASSERT_NE(factory, nullptr);
+  NiceMock<Server::Configuration::MockListenerFactoryContext> context;
+  envoy::extensions::filters::listener::tls_inspector::v3::TlsInspector config;
+  config.add_client_hello_supported_group_ids_to_report(65535);
+  EXPECT_NO_THROW(factory->createListenerFilterFactoryFromProto(config, nullptr, context));
+
+  std::vector<uint32_t> too_many(33);
+  std::iota(too_many.begin(), too_many.end(), 1);
+  for (const auto& ids : {std::vector<uint32_t>{29, 29}, std::vector<uint32_t>{65536}, too_many}) {
+    config.mutable_client_hello_supported_group_ids_to_report()->Assign(ids.begin(), ids.end());
+    EXPECT_THROW(factory->createListenerFilterFactoryFromProto(config, nullptr, context),
+                 ProtoValidationException);
+  }
 }
 
 void TlsInspectorTest::testJA3(const std::string& fingerprint, bool expect_server_name,
